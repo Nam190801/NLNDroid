@@ -1,0 +1,12 @@
+﻿NLNDroid — Trình quản lý máy ảo Android 14
+Tác giả: Nguyen Nam
+Giấy phép: GNU General Public License v3.0 (GPL-3.0)
+
+1. Phần mềm NLNDroid được phát hành miễn phí theo giấy phép mã nguồn mở GNU GPL v3.0 (xem tệp LICENSE đi kèm).
+2. NLNDroid không thu thập dữ liệu người dùng, không gửi thống kê Google Analytics và không chứa quảng cáo.
+3. Phần mềm chỉ kết nối tới:
+   - Máy chủ Google Android SDK chính thức (https://dl.google.com) khi tải Emulator, ADB và ảnh Android 14.
+   - GitHub Releases (https://api.github.com / https://github.com) khi kiểm tra và tải bản cập nhật có xác thực SHA-256.
+   - Địa chỉ HTTPS kiểm tra IP (https://ipwho.is) chỉ khi bạn chủ động bấm nút Test IP proxy.
+4. Dữ liệu máy ảo của bạn được lưu tách biệt và luôn được giữ nguyên khi cập nhật hoặc gỡ cài đặt NLNDroid.
+5. NLNDroid dựa trên mã nguồn mở GPL-3.0 ban đầu từ svfuns/Vietdroid.

@@ -1,0 +1,14 @@
+# Build & temp outputs
+.installer-build/
+dist-release/
+build/
+dist/
+__pycache__/
+*.py[cod]
+*.spec
+installer/version_info.txt
+
+# Local logs & runtime data
+*.log
+*.tmp
+*.part
