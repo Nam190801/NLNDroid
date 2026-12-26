@@ -2,7 +2,7 @@
 
 - **Tên ứng dụng:** NLNDroid
 - **Tác giả:** Nguyen Nam
-- **Phiên bản:** `1.0.0`
+- **Phiên bản:** `1.0.1`
 - **Giấy phép:** GNU General Public License v3.0 (`LICENSE`)
 
 NLNDroid là trình quản lý máy ảo **Android 14** gọn nhẹ (giao diện Liquid Glass & fallback Tkinter) hỗ trợ **122 thiết bị** (100 Điện thoại, 12 Tablet, 6 Android TV, 4 Google TV), CH Play, Root, Proxy HTTP/SOCKS5, thu gọn ổ cứng, **sao chép máy hàng loạt**, **xếp lưới giữ nguyên kích thước**, **Macro ghi/phát lặp ngầm**, và **Đồng bộ trực tiếp nhiều tab thời gian thực**.

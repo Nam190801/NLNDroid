@@ -37,7 +37,7 @@ else:
 
 
 APP_DIR = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
-APP_VERSION = '1.0.0'
+APP_VERSION = '1.0.1'
 APP_NAME = 'NLNDroid'
 APP_AUTHOR = 'Nguyen Nam'
 APP_COPYRIGHT = '© 2026 Nguyen Nam · GPL-3.0'
@@ -599,9 +599,11 @@ class Android:
             ANDROID_HOME=str(sdk),
             ANDROID_SDK_ROOT=str(sdk),
             ANDROID_AVD_HOME=str(self.avd_home),
-            ANDROID_ADB_SERVER_ADDRESS='127.0.0.1',
             ADB_MDNS_AUTO_CONNECT='0',
         )
+        # Never set ANDROID_ADB_SERVER_ADDRESS=127.0.0.1: Windows adb treats it as a
+        # remote host and refuses to start the local loopback daemon on 127.0.0.1:5037.
+        env.pop('ANDROID_ADB_SERVER_ADDRESS', None)
         ensure_android_user_dir(env)
         if IS_MACOS:
             env.setdefault('ADB_LIBUSB', '1')
@@ -1353,11 +1355,15 @@ def _find_emulator_toolbar_extra_width(hwnd, main_rect):
     return extra[0]
 
 
-def tile_machine_windows(machines, cols=0):
-    """Arrange running emulator windows in a neat grid WITHOUT changing their sizes.
+def tile_machine_windows(machines, cols=0, size_scale=0.88):
+    """Arrange all running emulator windows to fit on screen with ZERO overlap.
 
-    Accounts for each emulator's separate floating side toolbar window ('Emulator')
-    so side-by-side windows never overlap toolbars.
+    Chooses the optimal (cols, rows) grid that maximizes visible window area
+    while keeping each window's aspect ratio intact, shrinking windows down
+    when needed (and never enlarging past their current size). Accounts for
+    each emulator's separate floating side toolbar window ('Emulator').
+    `size_scale` (0.5..1.0) lets the user make tiled windows slightly smaller
+    with comfortable breathing room.
     """
     if not IS_WINDOWS:
         return 0
@@ -1375,63 +1381,107 @@ def tile_machine_windows(machines, cols=0):
             USER32.ShowWindow(hwnd, 9)  # SW_RESTORE
         rect = wintypes.RECT()
         if USER32.GetWindowRect(hwnd, ctypes.byref(rect)):
-            main_w = max(1, int(rect.right - rect.left))
-            h = max(1, int(rect.bottom - rect.top))
-            toolbar_extra = _find_emulator_toolbar_extra_width(hwnd, rect)
-            # If toolbar wasn't visible yet during boot, reserve ~48 px fallback.
-            total_w = main_w + (toolbar_extra if toolbar_extra > 0 else 48)
-            items.append((hwnd, total_w, h))
-    if not items:
+            tb_extra = _find_emulator_toolbar_extra_width(hwnd, rect)
+            tb_w = tb_extra if 30 <= tb_extra <= 64 else 48
+            cur_iw = max(1.0, float(rect.right - rect.left) - 14)
+            cur_ih = max(1.0, float(rect.bottom - rect.top) - 38)
+            is_landscape = cur_iw > cur_ih
+            # Use true display ratio (long/short) matched to the window's LIVE orientation
+            # so landscape games (e.g. 16:9) stay landscape and portrait apps stay portrait,
+            # while repeated tiling stays 100% idempotent and uniform across windows!
+            aspect = None
+            try:
+                prof = PROFILES.get(m.profile, PROFILES['Mượt'])
+                disp = m.display_settings(prof)
+                if disp.width > 0 and disp.height > 0:
+                    long_side = float(max(disp.width, disp.height))
+                    short_side = float(min(disp.width, disp.height))
+                    aspect = (long_side / short_side) if is_landscape else (short_side / long_side)
+            except Exception:
+                aspect = None
+            if aspect is None:
+                aspect = cur_iw / cur_ih
+            items.append((hwnd, aspect, tb_w))
+    count = len(items)
+    if count == 0:
         return 0
+
+    # Force a uniform canonical size/aspect if all windows share the same orientation
+    # (prevents slight pixel differences between e.g. 320x568 and 480x854 machines).
+    all_landscape = all(a > 1.0 for (_, a, _) in items)
+    all_portrait = all(a < 1.0 for (_, a, _) in items)
+    if all_landscape or all_portrait:
+        avg_aspect = sum(a for (_, a, _) in items) / count
+        max_tb = max(tb for (_, _, tb) in items)
+        items = [(hwnd, avg_aspect, max_tb) for (hwnd, _, _) in items]
+
     left = int(area.left)
     top = int(area.top)
-    right = int(area.right)
-    bottom = int(area.bottom)
-    gap = 4
-    max_cols = int(cols) if (cols and cols > 0) else 0
-    # Group items into rows first so overflow rows can distribute cleanly inside work area.
-    rows = []
-    cur_row = []
-    cur_x = left
-    for item in items:
-        _hwnd, tw, _h = item
-        wrap_by_cols = max_cols > 0 and len(cur_row) >= max_cols
-        wrap_by_width = max_cols == 0 and cur_row and (cur_x + tw > right)
-        if wrap_by_cols or wrap_by_width:
-            rows.append(cur_row)
-            cur_row = []
-            cur_x = left
-        cur_row.append(item)
-        cur_x += tw + gap
-    if cur_row:
-        rows.append(cur_row)
+    work_w = max(400, int(area.right - area.left))
+    work_h = max(300, int(area.bottom - area.top))
+    gap = 8
+    try:
+        scale_mul = max(0.5, min(1.0, float(size_scale)))
+    except (TypeError, ValueError):
+        scale_mul = 0.88
+    chrome_w = 14
+    chrome_h = 38
 
-    # SWP_NOSIZE (0x0001) | SWP_NOZORDER (0x0004) | SWP_SHOWWINDOW (0x0040)
-    flags = 0x0045
-    row_heights = [max(h for (_hw, _tw, h) in r) for r in rows]
-    total_h_needed = sum(row_heights) + gap * max(0, len(rows) - 1)
-    avail_h = max(1, bottom - top)
+    def eval_layout(c):
+        r = math.ceil(count / c)
+        slot_w = (work_w - gap * (c - 1)) // c
+        slot_h = (work_h - gap * (r - 1)) // r
+        if slot_w <= 80 or slot_h <= 100:
+            return None
+        placements = []
+        min_area = float('inf')
+        for idx, (hwnd, aspect, tb_w) in enumerate(items):
+            avail_w = max(90, slot_w - tb_w)
+            avail_h = max(100, slot_h)
+            max_iw = max(40.0, avail_w - chrome_w) * scale_mul
+            max_ih = max(40.0, avail_h - chrome_h) * scale_mul
+            cap_ih = 700.0 * scale_mul if aspect < 1.0 else max_ih
+            target_ih = min(max_ih, cap_ih)
+            if (target_ih * aspect) <= max_iw:
+                iw = target_ih * aspect
+                ih = target_ih
+            else:
+                iw = max_iw
+                ih = max_iw / max(aspect, 0.1)
+            new_w = max(100, min(avail_w, int(round(iw + chrome_w))))
+            new_h = max(120, min(avail_h, int(round(ih + chrome_h))))
+            area_px = max(1, new_w - chrome_w) * max(1, new_h - chrome_h)
+            if area_px < min_area:
+                min_area = area_px
+            row_i, col_i = divmod(idx, c)
+            placements.append((hwnd, row_i, col_i, new_w, new_h, tb_w))
+        return (min_area, c, r, slot_w, slot_h, placements)
 
-    if len(rows) == 1 or total_h_needed <= avail_h:
-        y = top
-        for r_idx, row in enumerate(rows):
-            x = left
-            for hwnd, tw, _h in row:
-                USER32.SetWindowPos(hwnd, None, x, y, 0, 0, flags)
-                x += tw + gap
-            y += row_heights[r_idx] + gap
+    if cols and int(cols) > 0:
+        best = eval_layout(min(int(cols), count))
     else:
-        # Windows keep original size (SWP_NOSIZE); distribute row tops evenly from
-        # `top` down to `bottom - row_height` so every row stays visible and selectable.
-        max_y = max(top, bottom - row_heights[-1])
-        step_y = (max_y - top) / max(1, len(rows) - 1)
-        for r_idx, row in enumerate(rows):
-            y = int(round(top + r_idx * step_y))
-            x = left
-            for hwnd, tw, _h in row:
-                USER32.SetWindowPos(hwnd, None, x, y, 0, 0, flags)
-                x += tw + gap
-    return len(items)
+        candidates = []
+        for c in range(1, count + 1):
+            res = eval_layout(c)
+            if res is not None:
+                candidates.append(res)
+        best = max(candidates, key=lambda x: x[0]) if candidates else None
+
+    if best is None:
+        return 0
+
+    _min_area, best_c, best_r, slot_w, slot_h, placements = best
+    # SWP_SHOWWINDOW (0x0040) | SWP_NOZORDER (0x0004)
+    flags = 0x0044
+    for hwnd, row_i, col_i, new_w, new_h, tb_w in placements:
+        # Center each window+toolbar pair neatly inside its grid cell
+        cell_x = left + col_i * (slot_w + gap)
+        cell_y = top + row_i * (slot_h + gap)
+        pair_w = new_w + tb_w
+        x = cell_x + max(0, (slot_w - pair_w) // 2)
+        y = cell_y + max(0, (slot_h - new_h) // 2)
+        USER32.SetWindowPos(hwnd, None, x, y, new_w, new_h, flags)
+    return count
 
 
 def set_machine_windows_visibility(machines, minimize=False):

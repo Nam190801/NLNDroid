@@ -159,6 +159,60 @@ class MacroStore:
         return False
 
 
+def _clean_adb_env(env):
+    cleaned = dict(env or {})
+    addr = str(cleaned.get('ANDROID_ADB_SERVER_ADDRESS', '')).strip().lower()
+    if addr in ('127.0.0.1', 'localhost', '::1'):
+        cleaned.pop('ANDROID_ADB_SERVER_ADDRESS', None)
+    cleaned.setdefault('ADB_MDNS_AUTO_CONNECT', '0')
+    return cleaned
+
+
+def resolve_adb_serial(machine):
+    """Return an online ADB serial for `machine`, auto-connecting 127.0.0.1:<port+1> if needed."""
+    if not machine:
+        return ''
+    env = _clean_adb_env(getattr(machine, 'env', None))
+    preferred = str(getattr(machine, 'serial', '') or '').strip()
+    port = getattr(machine, 'port', None)
+    tcp_serial = f'127.0.0.1:{int(port) + 1}' if port else ''
+    try:
+        res = subprocess.run(
+            [str(machine.adb), 'devices'],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding='utf-8',
+            errors='replace',
+            timeout=5,
+            creationflags=NO_WINDOW_FLAGS,
+        )
+        online = set()
+        for line in (res.stdout or '').splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[1] == 'device':
+                online.add(parts[0])
+        if preferred and preferred in online:
+            return preferred
+        if tcp_serial and tcp_serial in online:
+            return tcp_serial
+        if tcp_serial:
+            subprocess.run(
+                [str(machine.adb), 'connect', tcp_serial],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                creationflags=NO_WINDOW_FLAGS,
+            )
+            return tcp_serial
+    except Exception:
+        pass
+    return preferred or tcp_serial
+
+
 class AdbShellSession:
     """Persistent `adb -s <serial> shell` pipe for ~10 ms `cmd input` latency."""
 
@@ -170,12 +224,15 @@ class AdbShellSession:
     def _ensure_open(self):
         if self._proc is not None and self._proc.poll() is None:
             return True
-        if not self.machine or not self.machine.running or not self.machine.serial:
+        if not self.machine or not self.machine.running:
+            return False
+        serial = resolve_adb_serial(self.machine)
+        if not serial:
             return False
         try:
             self._proc = subprocess.Popen(
-                [str(self.machine.adb), '-s', str(self.machine.serial), 'shell'],
-                env=self.machine.env,
+                [str(self.machine.adb), '-s', serial, 'shell'],
+                env=_clean_adb_env(self.machine.env),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -229,7 +286,7 @@ def _run_adb_input(adb_path, env, serial, shell_args, timeout=6):
     cmd = [str(adb_path), '-s', str(serial), 'shell', *shell_args]
     result = subprocess.run(
         cmd,
-        env=env,
+        env=_clean_adb_env(env),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -242,18 +299,20 @@ def _run_adb_input(adb_path, env, serial, shell_args, timeout=6):
 
 
 def send_tap(machine, x, y, timeout=6):
-    if not machine.serial:
+    serial = resolve_adb_serial(machine)
+    if not serial:
         return False
-    code, _ = _run_adb_input(machine.adb, machine.env, machine.serial, ['input', 'tap', str(int(x)), str(int(y))], timeout)
+    code, _ = _run_adb_input(machine.adb, machine.env, serial, ['input', 'tap', str(int(x)), str(int(y))], timeout)
     return code == 0
 
 
 def send_swipe(machine, x1, y1, x2, y2, duration_ms=300, timeout=8):
-    if not machine.serial:
+    serial = resolve_adb_serial(machine)
+    if not serial:
         return False
     dur = _clamp_int(duration_ms, 30, 10000, 300)
     code, _ = _run_adb_input(
-        machine.adb, machine.env, machine.serial,
+        machine.adb, machine.env, serial,
         ['input', 'swipe', str(int(x1)), str(int(y1)), str(int(x2)), str(int(y2)), str(dur)],
         max(timeout, dur / 1000.0 + 4.0),
     )
@@ -261,10 +320,11 @@ def send_swipe(machine, x1, y1, x2, y2, duration_ms=300, timeout=8):
 
 
 def send_key(machine, keycode, timeout=6):
-    if not machine.serial:
+    serial = resolve_adb_serial(machine)
+    if not serial:
         return False
     code, _ = _run_adb_input(
-        machine.adb, machine.env, machine.serial,
+        machine.adb, machine.env, serial,
         ['input', 'keyevent', str(_clamp_int(keycode, 0, 1000, 4))],
         timeout,
     )
@@ -272,7 +332,8 @@ def send_key(machine, keycode, timeout=6):
 
 
 def send_text(machine, text, timeout=8):
-    if not machine.serial:
+    serial = resolve_adb_serial(machine)
+    if not serial:
         return False
     cleaned = re.sub(r'[\x00-\x1f\x7f]', '', str(text))[:200]
     if not cleaned:
@@ -281,7 +342,7 @@ def send_text(machine, text, timeout=8):
     encoded = cleaned.replace('%', '%25').replace(' ', '%s')
     quoted = shlex.quote(encoded)
     code, _ = _run_adb_input(
-        machine.adb, machine.env, machine.serial,
+        machine.adb, machine.env, serial,
         ['input', 'text', quoted],
         timeout,
     )
@@ -290,10 +351,13 @@ def send_text(machine, text, timeout=8):
 
 def get_screen_size(machine, fallback_w=480, fallback_h=854):
     """Query live Android display size via `wm size` (uses Override size if set)."""
-    if not machine or not machine.serial:
+    if not machine:
+        return int(fallback_w), int(fallback_h)
+    serial = resolve_adb_serial(machine)
+    if not serial:
         return int(fallback_w), int(fallback_h)
     try:
-        code, out = _run_adb_input(machine.adb, machine.env, machine.serial, ['wm', 'size'], timeout=4)
+        code, out = _run_adb_input(machine.adb, machine.env, serial, ['wm', 'size'], timeout=4)
         if code == 0 and out:
             override = re.search(r'Override size:\s*(\d+)x(\d+)', out)
             if override:
@@ -409,7 +473,10 @@ class TouchStreamReader:
 
     def _run(self):
         try:
-            code, out = _run_adb_input(self.machine.adb, self.machine.env, self.machine.serial, ['getevent', '-p'], timeout=6)
+            serial = resolve_adb_serial(self.machine)
+            if not serial:
+                raise RuntimeError('Chưa kết nối được ADB tới máy ảo.')
+            code, out = _run_adb_input(self.machine.adb, self.machine.env, serial, ['getevent', '-p'], timeout=6)
             if code != 0:
                 raise RuntimeError('Không đọc được thiết bị cảm ứng của máy ảo (ADB chưa sẵn sàng).')
             touch_devs = parse_touch_devices(out)
@@ -418,10 +485,10 @@ class TouchStreamReader:
 
             # Listen on ALL input devices so multi-touch / multi-display emulators
             # (which expose event2..event12) always capture the active touchscreen.
-            cmd = [str(self.machine.adb), '-s', str(self.machine.serial), 'shell', 'getevent', '-lt']
+            cmd = [str(self.machine.adb), '-s', serial, 'shell', 'getevent', '-lt']
             self._proc = subprocess.Popen(
                 cmd,
-                env=self.machine.env,
+                env=_clean_adb_env(self.machine.env),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

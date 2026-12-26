@@ -1040,6 +1040,13 @@ HTML_TEMPLATE = r'''<!doctype html>
                 <option value="5">5 cột</option>
                 <option value="6">6 cột</option>
               </select>
+              <label style="font-size:12px;color:#cbd5e1;">Kích thước:</label>
+              <select id="tileScale" class="glass-input" style="width:130px;">
+                <option value="1.0">Vừa khít (100%)</option>
+                <option value="0.88" selected>Nhỏ hơn (88%)</option>
+                <option value="0.8">Gọn nhẹ (80%)</option>
+                <option value="0.68">Rất nhỏ (68%)</option>
+              </select>
               <button id="btnTileWindows" class="glass-pill" style="color:#67e8f9;">⊞ Xếp lưới cửa sổ</button>
               <button id="btnMinimizeAll" class="glass-pill">Thu nhỏ tất cả</button>
               <button id="btnRestoreAll" class="glass-pill">Hiện tất cả</button>
@@ -1915,7 +1922,8 @@ HTML_TEMPLATE = r'''<!doctype html>
     });
     document.getElementById('btnTileWindows').addEventListener('click', async () => {
       const cols = Number(document.getElementById('tileCols').value || 0);
-      const res = await window.pywebview.api.tile_windows(cols);
+      const scale = Number(document.getElementById('tileScale').value || 0.88);
+      const res = await window.pywebview.api.tile_windows(cols, scale);
       document.getElementById('tileMsg').textContent = res.message || '';
     });
     document.getElementById('btnMinimizeAll').addEventListener('click', async () => {
@@ -3116,10 +3124,10 @@ class LiquidGlassBridge:
                 stopped += 1
         return {'ok': True, 'message': f'Đang dừng {stopped} tab.'}
 
-    def tile_windows(self, cols=0):
+    def tile_windows(self, cols=0, size_scale=0.88):
         with self.lock:
             machines = list(self.machines)
-        count = self.core.tile_machine_windows(machines, int(cols or 0))
+        count = self.core.tile_machine_windows(machines, int(cols or 0), float(size_scale or 0.88))
         return {'ok': count > 0, 'message': f'Đã xếp lưới {count} cửa sổ.' if count else 'Không có cửa sổ máy ảo nào đang mở.'}
 
     def windows_visibility(self, minimize=False):
