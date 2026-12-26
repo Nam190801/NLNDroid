@@ -3622,14 +3622,17 @@ class Window:
         self.root.destroy()
         if installer is not None and installer.is_file():
             if IS_WINDOWS:
-                try:
-                    ctypes.windll.shell32.ShellExecuteW(
-                        None, 'open', str(installer),
-                        '/SILENT /CLOSEAPPLICATIONS /LAUNCHAFTERUPDATE',
-                        str(installer.parent), 1,
+                with contextlib.suppress(OSError):
+                    inst_str = str(installer)
+                    cmd_str = f'ping -n 3 127.0.0.1 >nul & start "" "{inst_str}" /SILENT /CLOSEAPPLICATIONS /LAUNCHAFTERUPDATE'
+                    subprocess.Popen(
+                        ['cmd.exe', '/c', cmd_str],
+                        cwd=str(installer.parent),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=0x08000000 | 0x00000008,  # CREATE_NO_WINDOW | DETACHED_PROCESS
                     )
-                except OSError:
-                    pass
             elif IS_MACOS:
                 with contextlib.suppress(OSError):
                     subprocess.Popen(['open', str(installer)])

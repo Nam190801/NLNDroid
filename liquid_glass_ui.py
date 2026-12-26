@@ -3052,13 +3052,16 @@ class LiquidGlassBridge:
         if installer is not None and installer.is_file():
             if self.core.IS_WINDOWS:
                 with contextlib.suppress(OSError):
-                    ctypes.windll.shell32.ShellExecuteW(
-                        None,
-                        'open',
-                        str(installer),
-                        '/SILENT /CLOSEAPPLICATIONS /LAUNCHAFTERUPDATE',
-                        str(installer.parent),
-                        1,
+                    # Wait ~2s after exit so PyInstaller --onefile releases its lock on NLNDroid.exe.
+                    inst_str = str(installer)
+                    cmd_str = f'ping -n 3 127.0.0.1 >nul & start "" "{inst_str}" /SILENT /CLOSEAPPLICATIONS /LAUNCHAFTERUPDATE'
+                    subprocess.Popen(
+                        ['cmd.exe', '/c', cmd_str],
+                        cwd=str(installer.parent),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=0x08000000 | 0x00000008,  # CREATE_NO_WINDOW | DETACHED_PROCESS
                     )
             elif self.core.IS_MACOS:
                 with contextlib.suppress(OSError):

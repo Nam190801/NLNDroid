@@ -72,6 +72,15 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--auto-setup"; Description: "{cm
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--auto-setup"; Flags: nowait skipifnotsilent; Check: ShouldLaunchAfterSilentUpdate
 
 [Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM NLNDroid.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(600);
+end;
+
 function ShouldLaunchAfterSilentUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:LAUNCHAFTERUPDATE|0}') <> '0';
